@@ -140,7 +140,7 @@
           ['You cannot move', 'Give up one of your cards and your turn passes.'],
           ['Both cards fit the move', 'Tap the card you would rather spend.'],
           ['You change your mind', 'Undo works until you lock the move in.'],
-          ['You are on two phones', 'Lock in, send the link, and your sibling taps it to see your move. Old links are ignored.']
+          ['You are on two phones', 'Lock in and send the link: your sibling taps it to see your move. Where live moves are on, one invite is enough and the rest arrive by themselves.']
         ]
       }
     ];

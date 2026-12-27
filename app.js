@@ -5,6 +5,7 @@
   var G = window.Game;
   var Art = window.Art;
   var Guide = window.Guide;
+  var Sync = window.Sync;
   var KEY = 'sibling-showdown.v1';
   var app = document.getElementById('app');
   var toastEl = document.getElementById('toast');
@@ -41,12 +42,14 @@
   // ---------- saved data ----------
   var store = loadStore();
   function loadStore() {
-    var base = { name: '', chars: Art.SETS[0].id, seenGuide: false, games: Object.create(null), tally: { w: 0, l: 0 } };
+    var base = { name: '', key: '', live: false, chars: Art.SETS[0].id, seenGuide: false, games: Object.create(null), tally: { w: 0, l: 0 } };
     try {
       var saved = JSON.parse(localStorage.getItem(KEY));
       if (saved && typeof saved === 'object') {
         base.name = G.cleanName(saved.name);
         base.seenGuide = saved.seenGuide === true;
+        if (Sync.validKey(saved.key)) base.key = saved.key;
+        base.live = saved.live === true;   // this site has answered as a game server before
         if (Art.SETS.some(function (x) { return x.id === saved.chars; })) base.chars = saved.chars;
         if (saved.games && typeof saved.games === 'object') {
           Object.keys(saved.games).forEach(function (id) {
@@ -58,7 +61,10 @@
               G.replay(game);
               base.games[id] = {
                 mode: r.mode === 'local' ? 'local' : 'link', side: r.side === 1 ? 1 : 0, game: game,
-                counted: r.counted === true, updated: Number(r.updated) || 0
+                counted: r.counted === true, updated: Number(r.updated) || 0,
+                // live sync: this game's own secret, the newest version the server is known to
+                // have, and whether the invite has gone out yet
+                room: Sync.validSecret(r.room) ? r.room : null, sent: r.sent | 0, invited: r.invited === true
               };
             } catch (e) { /* drop a damaged entry */ }
           });
@@ -104,6 +110,7 @@
     countResult(store.games[id]);
     if (!store.seenGuide) ui.modal = { type: 'help', page: 0 };
     render();
+    syncGame(id);
   }
 
   function goHome() {
@@ -116,7 +123,10 @@
     if (!store.name) { askName(newLinkGame); return; }
     var game = G.newGame();
     game.names[0] = store.name;
-    store.games[game.id] = { mode: 'link', side: 0, game: game, counted: false, updated: Date.now() };
+    store.games[game.id] = {
+      mode: 'link', side: 0, game: game, counted: false, updated: Date.now(),
+      room: syncReady() ? Sync.randomSecret() : null, sent: 0, invited: false
+    };
     save();
     openGame(game.id);
   }
@@ -166,17 +176,21 @@
     }
     var game = decoded.game, side = decoded.to;
     var r = store.games[game.id];
+    // A link from a phone with live sync also carries the game's secret and the club key.
+    var rm = /[#&?]r=([A-Za-z0-9_-]+)/.exec(text), km = /[#&?]k=([A-Za-z0-9_-]+)/.exec(text);
+    var room = rm && Sync.validSecret(rm[1]) ? rm[1] : null;
+    if (km) takeKey(km[1], false);
 
     if (!r) {
       // A brand new game: either nobody has moved, or the sender made the opening move.
       var opening = game.moves.length === 0 || (game.moves.length === 1 && game.first !== side);
-      if (opening) { adopt(game, side, false); return true; }
+      if (opening) { adopt(game, side, false, room); return true; }
       askConfirm({
         title: 'This game is already under way',
         text: 'This phone has never seen this game, and the link already has ' + game.moves.length +
           ' moves in it. If you played them in another browser, open it. If not, ask for a fresh game.',
         yes: 'Open it', no: 'Ignore it',
-        onYes: function () { adopt(game, side, true); }
+        onYes: function () { adopt(game, side, true, room); }
       });
       return true;
     }
@@ -184,6 +198,7 @@
 
     var mine = G.encodeMoves(r.game.moves), theirs = G.encodeMoves(game.moves);
     var related = sameSetup(r.game, game) && (theirs.indexOf(mine) === 0 || mine.indexOf(theirs) === 0);
+    if (related && room && !r.room) { r.room = room; r.invited = true; save(); }
     if (!related) {
       toast('That link does not match the game on this phone. Showing your saved game.');
     } else if (theirs.length < mine.length) {
@@ -215,10 +230,13 @@
   }
 
   // Save a game this phone has not seen before. A game that arrived part-played never counts in the tally.
-  function adopt(game, side, unverified) {
+  function adopt(game, side, unverified, room) {
     var hint = game.names[side];
     game.names[side] = store.name;
-    var r = store.games[game.id] = { mode: 'link', side: side, game: game, counted: unverified, updated: Date.now() };
+    var r = store.games[game.id] = {
+      mode: 'link', side: side, game: game, counted: unverified, updated: Date.now(),
+      room: room || null, sent: 0, invited: true
+    };
     save();
     openGame(game.id);
     if (!store.name) {
@@ -243,7 +261,10 @@
   }
 
   function linkFor(r) {
-    return location.origin + location.pathname + '#g=' + G.encodeGame(r.game, 1 - r.side);
+    var url = location.origin + location.pathname + '#g=' + G.encodeGame(r.game, 1 - r.side);
+    // Everything after the # stays on the two phones: browsers never send it to a server.
+    if (r.room && store.key) url += '&r=' + r.room + '&k=' + store.key;
+    return url;
   }
 
   function shareText(r) {
@@ -277,7 +298,9 @@
   }
 
   function sendLink() {
-    var text = shareText(rec());
+    var r = rec();
+    if (!r.invited) { r.invited = true; save(); render(); }
+    var text = shareText(r);
     function viaWhatsApp() {
       try { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener'); }
       catch (e) { showLink(linkFor(rec())); }
@@ -296,6 +319,135 @@
     } else showLink(url);
   }
   function showLink(url) { ui.modal = { type: 'link', url: url }; render(); }
+
+  // ---------- live sync (optional) ----------
+  // Only on a site that offers the rooms API, and only once this phone has the club key.
+  // Everything else falls back to links, so a server outage never blocks a game.
+  var net = { ready: false, err: null, busy: Object.create(null), refused: Object.create(null), ticks: 0 };
+  var api = Sync.supported() ? Sync.client('api', function () { return store.key; }) : null;
+
+  function syncReady() { return !!(api && net.ready && store.key); }
+  function isSynced(r) { return !!(r && r.mode === 'link' && r.room && syncReady()); }
+
+  // The club key arrives in a pairing link or an invite. A link may give this phone its first
+  // key, but never silently replace one it already has.
+  function takeKey(k, asked) {
+    if (!api || !Sync.validKey(k) || k === store.key) return;
+    if (!store.key) {
+      store.key = k; save();
+      if (asked) toast('This phone is paired. New games sync by themselves.');
+      syncAll();
+      return;
+    }
+    if (!asked) return;
+    askConfirm({
+      title: 'Switch to a new club key?',
+      text: 'This link carries a different key for the game server than the one on this phone. Only switch if whoever runs the server just sent it to you.',
+      yes: 'Switch', no: 'Keep mine',
+      onYes: function () { store.key = k; save(); render(); toast('Key switched'); syncAll(); }
+    });
+  }
+
+  // Bring one game in line with the server: send ours if it is newer, otherwise ask for theirs.
+  function syncGame(id) {
+    var r = store.games[id];
+    if (!isSynced(r) || net.busy[id]) return;
+    net.busy[id] = true;
+    var v = r.game.moves.length + 1;
+    var job = (r.sent | 0) < v
+      ? api.push(r.room, v, G.encodeGame(r.game, 0)).then(function (res) {
+          if (res.status === 'ok') { markSent(id, v); return null; }
+          return api.pull(r.room, 0);            // the server has this or newer: look at it
+        })
+      : api.pull(r.room, v);
+    job.then(function (res) {
+      net.err = null;
+      if (res && res.status === 'new') merge(id, res.text);
+      else if (res && res.status === 'none') markSent(id, 0);   // the server forgot the room: send it again
+    }).catch(function (e) {
+      var first = !net.err;
+      net.err = (e && e.code) || 'net';
+      if (first && ui.screen === 'play' && ui.id === id && !ui.modal && !ui.pending) render();
+    }).then(function () { delete net.busy[id]; });
+  }
+
+  function markSent(id, v) {
+    var r = store.games[id];
+    if (!r || (r.sent | 0) === v) return;
+    r.sent = v; save();
+    if (ui.screen === 'play' && ui.id === id && !ui.modal && !ui.pending) render();
+  }
+
+  // What the server holds was sealed with this game's secret, so it came from one of the two
+  // phones. It still gets the same treatment as a link: one new rival move is taken, more asks.
+  function merge(id, text) {
+    var r = store.games[id], game;
+    if (!r) return;
+    try { game = G.decodeGame(text).game; G.replay(game); } catch (e) { return; }
+    if (game.id !== r.game.id || !sameSetup(r.game, game)) return;
+    var mine = G.encodeMoves(r.game.moves), theirs = G.encodeMoves(game.moves);
+    if (theirs === mine) { takeRivalName(r, game); markSent(id, r.game.moves.length + 1); return; }
+    if (mine.indexOf(theirs) === 0) { markSent(id, 0); return; }          // server is behind us
+    if (theirs.indexOf(mine) !== 0) return;                               // a different line of play
+    var extra = (theirs.length - mine.length) / 3;
+    var watching = ui.screen === 'play' && ui.id === id;
+    if (extra === 1 && G.replay(r.game).turn === 1 - r.side) {
+      r.game.moves = game.moves;
+      r.updated = Date.now();
+      r.sent = r.game.moves.length + 1;
+      takeRivalName(r, game);
+      save();
+      countResult(r);
+      buzz([30, 40, 30]);
+      if (!watching) toast((r.game.names[1 - r.side] || 'Your sibling') + ' made a move');
+      if (!ui.modal && (watching || ui.screen === 'home')) render();
+      return;
+    }
+    if (!watching || ui.modal || net.refused[id] === theirs) return;
+    askConfirm({
+      title: 'Hold on',
+      text: 'The game server has ' + extra + ' moves this phone has not seen, and some of them are yours. ' +
+        'If you played them in another browser, accept. If not, somebody has been moving your pieces.',
+      yes: 'Accept them', no: 'Keep my game',
+      onYes: function () { r.sent = game.moves.length + 1; accept(r, game, true); },
+      onNo: function () { net.refused[id] = theirs; render(); }
+    });
+  }
+
+  function syncAll() {
+    Object.keys(store.games)
+      .sort(function (a, b) { return (store.games[b].updated || 0) - (store.games[a].updated || 0); })
+      .slice(0, 5).forEach(syncGame);
+  }
+
+  // While the page is on screen: the open game every 3 seconds, the home list every 12.
+  function tick() {
+    if (!syncReady() || document.hidden) return;
+    net.ticks++;
+    if (ui.screen === 'play') {
+      var r = rec();
+      if (!isSynced(r)) return;
+      var st = G.replay(r.game);
+      var nothingToDo = (r.sent | 0) > st.n && (st.winner !== null || st.turn === r.side);
+      if (!nothingToDo) syncGame(ui.id);
+    } else if (net.ticks % 4 === 1) syncAll();
+  }
+
+  function startSync() {
+    if (!api) return;
+    setInterval(tick, 3000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { net.ticks = 0; tick(); } });
+    // A site that has answered as a game server once is trusted to be one next time too, so
+    // being offline at start-up does not switch sync off for the whole visit.
+    net.ready = store.live;
+    if (net.ready) { syncAll(); return; }
+    api.probe().then(function (ok) {
+      if (!ok) return;
+      net.ready = true; store.live = true; save();
+      if (!ui.modal) render();
+      syncAll();
+    });
+  }
 
   // ---------- playing ----------
   function commit(move) {
@@ -542,6 +694,7 @@
     }
 
     var rivalName = nameOf(r, rival, viewer), myName = nameOf(r, viewer, viewer);
+    var live = isSynced(r) && r.invited;   // moves travel by themselves: no link needed per move
     var status, buttons = [];
     if (over) {
       status = winLine(base, viewer, r);
@@ -554,16 +707,24 @@
       status = shown.winner !== null ? 'That wins the game! Lock it in?' : 'Happy with that move?';
       buttons.push(h('button', { class: 'btn', type: 'button', text: 'Undo', onclick: function () { ui.pending = null; render(); } }));
       buttons.push(h('button', {
-        class: 'btn primary', type: 'button', text: 'Lock in & send',
-        onclick: function () { var mv = ui.pending; ui.pending = null; commit(mv); render(); sendLink(); }
+        class: 'btn primary', type: 'button', text: live ? 'Lock in' : 'Lock in & send',
+        onclick: function () {
+          var mv = ui.pending; ui.pending = null; commit(mv); render();
+          syncGame(r.game.id);
+          if (!live) sendLink();
+        }
       }));
     } else if (myTurn) {
       status = mustPass ? 'No move possible. Tap one of your cards to give it up.'
         : (local ? myName + "'s turn. " : 'Your turn. ') + 'Tap a piece, then where it goes.';
     } else if (!local) {
-      status = base.n === 0 ? 'Coin flip says ' + rivalName + ' goes first. Send the challenge!' : 'Waiting for ' + rivalName + '…';
+      if (base.n === 0 && !live) status = 'Coin flip says ' + rivalName + ' goes first. Send the challenge!';
+      else if (!live) status = 'Waiting for ' + rivalName + '…';
+      else if ((r.sent | 0) > base.n) status = 'Waiting for ' + rivalName + '… Their move will pop up here by itself.';
+      else if (net.err) status = 'Your move has not reached the game server yet. Still trying, or tap Nudge to send it as a link.';
+      else status = 'Sending your move…';
       buttons.push(h('button', { class: 'btn', type: 'button', onclick: copyLink, text: 'Copy link' }));
-      buttons.push(h('button', { class: 'btn primary', type: 'button', onclick: sendLink, text: base.n === 0 ? 'Send challenge' : 'Send link again' }));
+      buttons.push(h('button', { class: 'btn primary', type: 'button', onclick: sendLink, text: live ? 'Nudge them' : (base.n === 0 ? 'Send challenge' : 'Send link again') }));
     } else {
       status = '';
     }
@@ -655,6 +816,7 @@
         h('h2', { text: 'Your games' }),
         h('ul', null, list)) : null,
       h('p', { class: 'tally' }, 'Wins ', h('b', { text: String(store.tally.w) }), ' · Losses ', h('b', { text: String(store.tally.l) })),
+      syncReady() ? h('p', { class: 'live', text: '⚡ Live moves are on: send one invite, the rest arrive by themselves.' }) : null,
       h('div', { class: 'links' },
         h('button', { class: 'link', type: 'button', onclick: function () { ui.modal = { type: 'help', page: 0 }; render(); }, text: 'How to play' }),
         h('button', { class: 'link', type: 'button', onclick: function () { ui.modal = { type: 'paste' }; render(); }, text: 'Open a move link' })));
@@ -744,14 +906,21 @@
 
   // ---------- start-up ----------
   function readHash() {
-    if (!/[#&]g=/.test(location.hash)) return false;
     var hash = location.hash;
+    if (!/[#&][gk]=/.test(hash)) return false;
+    // Take the game (and any keys) out of the address bar straight away.
     history.replaceState(null, '', location.pathname + location.search);
-    return importLink(hash);
+    if (/[#&]g=/.test(hash)) return importLink(hash);
+    // A pairing link: just the club key, sent once by whoever runs the game server.
+    var km = /[#&]k=([A-Za-z0-9_-]+)/.exec(hash);
+    render();
+    if (km) takeKey(km[1], true);
+    return true;
   }
 
   window.addEventListener('hashchange', readHash);
   if (!readHash()) render();
+  startSync();
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(function () { /* offline support is optional */ });

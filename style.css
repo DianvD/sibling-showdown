@@ -123,6 +123,7 @@ input::placeholder { color: #a8957a; }
 
 .tally { text-align: center; color: var(--muted); font-weight: 700; margin: 2px 0 0; }
 .tally b { color: var(--ink); }
+.live { text-align: center; color: var(--muted); font-size: 0.85rem; margin: 0; }
 .links { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- play screen ---------- */

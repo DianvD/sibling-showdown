@@ -1,7 +1,7 @@
 /* Offline support: always try the network first so updates show up, fall back to the saved copy. */
 const PREFIX = 'sibling-showdown-';
-const CACHE = PREFIX + 'v4';
-const ASSETS = ['./', 'index.html', 'style.css', 'game.js', 'art.js', 'guide.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = PREFIX + 'v5';
+const ASSETS = ['./', 'index.html', 'style.css', 'game.js', 'art.js', 'guide.js', 'sync.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 const KNOWN = new Set(ASSETS.map((path) => new URL(path, self.location).href));
 
 self.addEventListener('install', (event) => {
