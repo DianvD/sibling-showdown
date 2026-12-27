@@ -24,6 +24,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   const key = url.origin + url.pathname;         // ignore any ?query when saving and looking up
   if (!KNOWN.has(key)) return;                    // not one of this app's files: leave it to the browser
+  const saved = () => caches.open(CACHE).then((c) => c.match(key));
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -31,8 +32,10 @@ self.addEventListener('fetch', (event) => {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(key, copy));
         }
+        // The host is up but the game behind it is not (a 5xx error page): the saved copy is better.
+        if (res.status >= 500) return saved().then((hit) => hit || res);
         return res;
       })
-      .catch(() => caches.open(CACHE).then((c) => c.match(key)).then((hit) => hit || Response.error()))
+      .catch(() => saved().then((hit) => hit || Response.error()))
   );
 });
