@@ -17,7 +17,8 @@ Every link is replayed from the first move when it is opened, so a link with an 
 Where the site is served by a small relay that speaks the protocol in `sync.js`, one invite link is enough: after that, moves arrive on the other phone by themselves. Without such a relay (for example on plain static hosting) the game works exactly as described above.
 
 - Each game gets its own random secret, shared only inside the invite link, after the `#`, which browsers never send to a server. The phones encrypt the game with it (AES-GCM) and name the room with a hash of it, so the relay stores a blob it cannot read under a name it cannot link to anyone.
-- The relay only accepts requests that carry a club key, which also travels in the invite link.
+- The relay only accepts requests that carry a club key, which also travels in the invite link. Both ride in links only until the other phone has made its first move.
+- The version number is sealed in with the game, so the relay cannot pass an old position off as a newer one.
 - What comes back from the relay is treated like a link: one new rival move is taken, anything bigger asks first.
 - If the relay cannot be reached, the app says so and the link buttons still work.
 

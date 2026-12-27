@@ -54,12 +54,16 @@
     return derived[secret];
   }
 
-  // text -> "iv + ciphertext" as base64url. The room name is bound in, so a blob cannot be
-  // replayed into another room.
-  function seal(secret, text) {
+  var MAX_VERSION = 1000;                        // a game is at most 600 moves
+  function validVersion(v) { return typeof v === 'number' && v % 1 === 0 && v >= 1 && v <= MAX_VERSION; }
+
+  // text -> "iv + ciphertext" as base64url. The room name and the version are bound in, so a
+  // blob cannot be replayed into another room or passed off as a newer version of itself.
+  function seal(secret, v, text) {
+    if (!validVersion(v)) return Promise.reject(fail('bad', 'bad version'));
     return derive(secret).then(function (room) {
       var iv = cryptoObj.getRandomValues(new Uint8Array(12));
-      return subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: utf8(room.id) }, room.key, utf8(text)).then(function (ct) {
+      return subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: utf8(room.id + ':' + v) }, room.key, utf8(text)).then(function (ct) {
         var body = new Uint8Array(ct), out = new Uint8Array(12 + body.length);
         out.set(iv, 0); out.set(body, 12);
         return toB64(out);
@@ -67,17 +71,20 @@
     });
   }
 
-  // Rejects if the blob was not made with this game's secret, or was changed on the way.
-  function open(secret, blob) {
+  // Rejects if the blob was not made with this game's secret for this version, or was changed
+  // on the way.
+  function open(secret, v, blob) {
+    if (!validVersion(v)) return Promise.reject(fail('bad', 'bad version'));
     return derive(secret).then(function (room) {
       var raw = fromB64(blob);
       if (raw.length < 13 + 16) throw fail('bad', 'short blob');
-      return subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12), additionalData: utf8(room.id) }, room.key, raw.slice(12))
+      return subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12), additionalData: utf8(room.id + ':' + v) }, room.key, raw.slice(12))
         .then(function (pt) { return new TextDecoder().decode(pt); });
-    }).catch(function (e) { throw e && e.code ? e : fail('bad', 'cannot open blob'); });
+    }).catch(function (e) { throw e && e.sync ? e : fail('bad', 'cannot open blob'); });
   }
 
-  function fail(code, msg) { var e = new Error(msg); e.code = code; return e; }
+  // Every error this module raises is one of ours, with a short code the app can act on.
+  function fail(code, msg) { var e = new Error(msg); e.code = code; e.sync = true; return e; }
 
   // base: where the API lives (e.g. 'api'); getKey: returns the club key; fetchImpl: for tests.
   function client(base, getKey, fetchImpl) {
@@ -102,8 +109,10 @@
         .catch(function () { return false; });
     }
 
-    // Ask for anything newer than version `have`.
-    // -> {status:'new', v, text} | {status:'same'} | {status:'none'} (the server has no such room)
+    // Ask what the server holds, saying which version this phone has.
+    // -> {status:'new', v, text} (anything that is not version `have`: usually newer, but older
+    //    if the server lost the room and the other phone re-sent an earlier position)
+    //    | {status:'same'} | {status:'none'} (the server has no such room)
     function pull(secret, have) {
       return derive(secret).then(function (room) {
         return call('GET', '/rooms/' + room.id + '?v=' + (have | 0));
@@ -112,15 +121,15 @@
         if (res.status === 404) return { status: 'none' };
         if (!res.ok) throw fail('server', 'server said ' + res.status);
         return res.json().then(function (j) {
-          if (!j || typeof j.v !== 'number' || typeof j.d !== 'string') throw fail('server', 'odd reply');
-          return open(secret, j.d).then(function (text) { return { status: 'new', v: j.v, text: text }; });
+          if (!j || !validVersion(j.v) || typeof j.d !== 'string') throw fail('server', 'odd reply');
+          return open(secret, j.v, j.d).then(function (text) { return { status: 'new', v: j.v, text: text }; });
         });
       });
     }
 
     // Store version `v`. -> {status:'ok'} | {status:'behind'} (the server already has v or newer)
     function push(secret, v, text) {
-      return Promise.all([derive(secret), seal(secret, text)]).then(function (a) {
+      return Promise.all([derive(secret), seal(secret, v, text)]).then(function (a) {
         return call('PUT', '/rooms/' + a[0].id, JSON.stringify({ v: v, d: a[1] }));
       }).then(function (res) {
         if (res.status === 409) return { status: 'behind' };

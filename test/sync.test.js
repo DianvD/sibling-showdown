@@ -25,7 +25,7 @@ function fakeServer(key) {
       return reply(200, { v: b.v });
     }
     if (!room) return reply(404, {});
-    if (m[2] !== undefined && room.v <= Number(m[2])) return reply(204, null);
+    if (m[2] !== undefined && room.v === Number(m[2])) return reply(204, null);
     return reply(200, room);
   }
   return { fetchImpl, rooms, seen };
@@ -48,14 +48,35 @@ test('a game secret gives a room name and a key, and the two never repeat across
 test('a sealed game opens only with its own secret and only if untouched', async () => {
   const secret = Sync.randomSecret();
   const text = 'a game with names: Sam vs Alex 😈';
-  const blob = await Sync.seal(secret, text);
+  const blob = await Sync.seal(secret, 7, text);
   assert.match(blob, /^[A-Za-z0-9_-]+$/);
-  assert.strictEqual(await Sync.open(secret, blob), text);
-  assert.notStrictEqual(await Sync.seal(secret, text), blob, 'every seal uses a fresh nonce');
-  await assert.rejects(Sync.open(Sync.randomSecret(), blob), { code: 'bad' });
+  assert.strictEqual(await Sync.open(secret, 7, blob), text);
+  assert.notStrictEqual(await Sync.seal(secret, 7, text), blob, 'every seal uses a fresh nonce');
+  await assert.rejects(Sync.open(Sync.randomSecret(), 7, blob), { code: 'bad' });
   const flipped = blob.slice(0, 20) + (blob[20] === 'A' ? 'B' : 'A') + blob.slice(21);
-  await assert.rejects(Sync.open(secret, flipped), { code: 'bad' });
-  await assert.rejects(Sync.open(secret, 'AAAA'), { code: 'bad' });
+  await assert.rejects(Sync.open(secret, 7, flipped), { code: 'bad' });
+  await assert.rejects(Sync.open(secret, 7, 'AAAA'), { code: 'bad' });
+  await assert.rejects(Sync.open(secret, 7, '!!not base64!!'), { code: 'bad' });
+});
+
+test('a sealed game cannot be passed off as another version of itself', async () => {
+  const secret = Sync.randomSecret();
+  const blob = await Sync.seal(secret, 5, 'position after four moves');
+  await assert.rejects(Sync.open(secret, 6, blob), { code: 'bad' });
+  await assert.rejects(Sync.open(secret, 1000, blob), { code: 'bad' });
+  for (const v of [0, -1, 1.5, 1001, NaN, '5', null]) {
+    await assert.rejects(Sync.seal(secret, v, 'x'), { code: 'bad' }, String(v));
+    await assert.rejects(Sync.open(secret, v, blob), { code: 'bad' }, String(v));
+  }
+  // The same trick played by a server that holds the club key but not the game's secret.
+  const srv = fakeServer(KEY);
+  const api = Sync.client('api', () => KEY, srv.fetchImpl);
+  await api.push(secret, 5, 'position after four moves');
+  const id = (await Sync.derive(secret)).id;
+  srv.rooms.set(id, { v: 9, d: srv.rooms.get(id).d });
+  await assert.rejects(api.pull(secret, 5), { code: 'bad' });
+  srv.rooms.set(id, { v: 100000, d: srv.rooms.get(id).d });
+  await assert.rejects(api.pull(secret, 5), { code: 'server' });
 });
 
 test('the server only ever sees an unreadable blob', async () => {
@@ -84,6 +105,9 @@ test('push and pull follow the version rules', async () => {
   assert.deepStrictEqual(await api.push(secret, 1, 'older'), { status: 'behind' });
   assert.deepStrictEqual(await api.push(secret, 3, 'three'), { status: 'ok' });
   assert.deepStrictEqual(await api.pull(secret, 0), { status: 'new', v: 3, text: 'three' });
+  // A phone that is AHEAD of the server (the server lost the room and the other phone re-sent
+  // an earlier position) is told what the server holds, so it can send its newer one again.
+  assert.deepStrictEqual(await api.pull(secret, 4), { status: 'new', v: 3, text: 'three' });
   // Another game's secret reaches another room.
   assert.deepStrictEqual(await api.pull(Sync.randomSecret(), 0), { status: 'none' });
 });

@@ -42,7 +42,7 @@
   // ---------- saved data ----------
   var store = loadStore();
   function loadStore() {
-    var base = { name: '', key: '', live: false, chars: Art.SETS[0].id, seenGuide: false, games: Object.create(null), tally: { w: 0, l: 0 } };
+    var base = { name: '', key: '', keyOk: false, live: false, chars: Art.SETS[0].id, seenGuide: false, games: Object.create(null), tally: { w: 0, l: 0 } };
     try {
       var saved = JSON.parse(localStorage.getItem(KEY));
       if (saved && typeof saved === 'object') {
@@ -50,6 +50,7 @@
         base.seenGuide = saved.seenGuide === true;
         if (Sync.validKey(saved.key)) base.key = saved.key;
         base.live = saved.live === true;   // this site has answered as a game server before
+        base.keyOk = saved.keyOk === true; // the game server has accepted this phone's key
         if (Art.SETS.some(function (x) { return x.id === saved.chars; })) base.chars = saved.chars;
         if (saved.games && typeof saved.games === 'object') {
           Object.keys(saved.games).forEach(function (id) {
@@ -263,7 +264,11 @@
   function linkFor(r) {
     var url = location.origin + location.pathname + '#g=' + G.encodeGame(r.game, 1 - r.side);
     // Everything after the # stays on the two phones: browsers never send it to a server.
-    if (r.room && store.key) url += '&r=' + r.room + '&k=' + store.key;
+    // The game's secret and the club key ride along only until the rival has made a move:
+    // by then their phone has both, and later links have no need to carry them around.
+    var n = r.game.moves.length;
+    var rivalHasMoved = n >= 2 || (n === 1 && r.game.first !== r.side);
+    if (r.room && store.key && !rivalHasMoved) url += '&r=' + r.room + '&k=' + store.key;
     return url;
   }
 
@@ -329,12 +334,15 @@
   function syncReady() { return !!(api && net.ready && store.key); }
   function isSynced(r) { return !!(r && r.mode === 'link' && r.room && syncReady()); }
 
-  // The club key arrives in a pairing link or an invite. A link may give this phone its first
-  // key, but never silently replace one it already has.
+  // The club key arrives in a pairing link or an invite. A key the game server has accepted is
+  // never replaced silently. One that has never worked, or has stopped working, is: so a junk
+  // key from a stray link cannot lock this phone out, and a changed key reaches it with the
+  // next invite.
   function takeKey(k, asked) {
     if (!api || !Sync.validKey(k) || k === store.key) return;
-    if (!store.key) {
-      store.key = k; save();
+    function use() { store.key = k; store.keyOk = false; net.err = null; save(); }
+    if (!store.key || !store.keyOk) {
+      use();
       if (asked) toast('This phone is paired. New games sync by themselves.');
       syncAll();
       return;
@@ -344,7 +352,7 @@
       title: 'Switch to a new club key?',
       text: 'This link carries a different key for the game server than the one on this phone. Only switch if whoever runs the server just sent it to you.',
       yes: 'Switch', no: 'Keep mine',
-      onYes: function () { store.key = k; save(); render(); toast('Key switched'); syncAll(); }
+      onYes: function () { use(); render(); toast('Key switched'); syncAll(); }
     });
   }
 
@@ -362,11 +370,13 @@
       : api.pull(r.room, v);
     job.then(function (res) {
       net.err = null;
+      if (!store.keyOk) { store.keyOk = true; save(); }        // the server took this phone's key
       if (res && res.status === 'new') merge(id, res.text);
       else if (res && res.status === 'none') markSent(id, 0);   // the server forgot the room: send it again
     }).catch(function (e) {
       var first = !net.err;
       net.err = (e && e.code) || 'net';
+      if (net.err === 'auth' && store.keyOk) { store.keyOk = false; save(); }
       if (first && ui.screen === 'play' && ui.id === id && !ui.modal && !ui.pending) render();
     }).then(function () { delete net.busy[id]; });
   }
@@ -424,6 +434,8 @@
   function tick() {
     if (!syncReady() || document.hidden) return;
     net.ticks++;
+    // A key the server refuses will not start working by asking more often: every 30 s is plenty.
+    if (net.err === 'auth' && net.ticks % 10 !== 0) return;
     if (ui.screen === 'play') {
       var r = rec();
       if (!isSynced(r)) return;
