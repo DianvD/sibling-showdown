@@ -177,8 +177,18 @@
     return decodeURIComponent(escape(atob(s)));
   }
 
+  // Names travel in links, so keep them short and plain: whole characters only (never half an
+  // emoji), no control or text-direction characters.
   function cleanName(n) {
-    return typeof n === 'string' ? n.replace(/\s+/g, ' ').trim().slice(0, 14) : '';
+    if (typeof n !== 'string') return '';
+    var chars = Array.from(n.replace(/\s+/g, ' ')).filter(function (ch) {
+      var c = ch.codePointAt(0);
+      if (c >= 0xd800 && c <= 0xdfff) return false;                 // broken half of an emoji
+      if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) return false;       // control characters
+      if ((c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return false;
+      return true;
+    });
+    return Array.from(chars.join('').trim()).slice(0, 14).join('').trim();
   }
 
   // `to` is the side the link is meant for (the person receiving it).
@@ -213,6 +223,7 @@
   return {
     CARDS: CARDS,
     HOME: HOME,
+    MAX_MOVES: MAX_MOVES,
     newGame: newGame,
     startState: startState,
     target: target,

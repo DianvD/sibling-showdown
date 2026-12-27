@@ -81,7 +81,7 @@ test('random playouts stay legal, end properly, and survive a link round trip', 
       assert.deepStrictEqual(G.legalMoves(st), []);
       assert.throws(() => G.applyMove(st, g.moves[0]));
     }
-    g.names = ['Dee', 'Zoë 😈'];
+    g.names = ['Sam', 'Alex 😈'];
     const back = G.decodeGame(G.encodeGame(g, 1));
     assert.strictEqual(back.to, 1);
     assert.deepStrictEqual(back.game, g);
@@ -144,4 +144,14 @@ test('a player with no possible move must pass a card', () => {
   assert.strictEqual(after.turn, 1);
   assert.strictEqual(after.spare, 0);
   assert.deepStrictEqual(after.board, board);
+});
+
+test('names are cut to whole characters and stripped of anything that could break a message', () => {
+  assert.strictEqual(G.cleanName('  Sam   the  great  '), 'Sam the great');
+  assert.strictEqual(Array.from(G.cleanName('abcdefghijklm😈😈')).length, 14);
+  assert.strictEqual(G.cleanName('abcdefghijklm😈😈'), 'abcdefghijklm😈');
+  assert.strictEqual(G.cleanName('abc\ud83d'), 'abc');                 // half an emoji is dropped
+  assert.strictEqual(G.cleanName('a\u202eb\u0000c\nd'), 'abc d');     // direction and control characters
+  assert.strictEqual(G.cleanName(42), '');
+  assert.doesNotThrow(() => encodeURIComponent(G.cleanName('abcdefghijklm\ud83d')));
 });

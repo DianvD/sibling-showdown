@@ -50,9 +50,17 @@
         if (Art.SETS.some(function (x) { return x.id === saved.chars; })) base.chars = saved.chars;
         if (saved.games && typeof saved.games === 'object') {
           Object.keys(saved.games).forEach(function (id) {
-            var r = saved.games[id];
-            // keep only games that still replay cleanly
-            try { G.replay(r.game); base.games[id] = r; } catch (e) { /* drop a damaged entry */ }
+            // Rebuild each saved game from checked fields, and keep it only if it replays cleanly.
+            try {
+              var r = saved.games[id];
+              var game = G.decodeGame(G.encodeGame(r.game, 0)).game;
+              if (game.id !== id) return;
+              G.replay(game);
+              base.games[id] = {
+                mode: r.mode === 'local' ? 'local' : 'link', side: r.side === 1 ? 1 : 0, game: game,
+                counted: r.counted === true, updated: Number(r.updated) || 0
+              };
+            } catch (e) { /* drop a damaged entry */ }
           });
         }
         if (saved.tally) base.tally = { w: saved.tally.w | 0, l: saved.tally.l | 0 };
@@ -143,6 +151,8 @@
   }
 
   // Take a game out of a link (or pasted text) and open it.
+  // A link is only trusted to add ONE move, made by the rival. Anything bigger asks first,
+  // because a link that also contains moves for this side could be somebody playing them for you.
   function importLink(text) {
     var m = /[#&?]g=([A-Za-z0-9_-]+)/.exec(text || '');
     if (!m) { toast('No game found in that link'); return false; }
@@ -154,40 +164,82 @@
       toast('That link is broken or has been messed with');
       return false;
     }
-    var game = decoded.game;
+    var game = decoded.game, side = decoded.to;
     var r = store.games[game.id];
+
     if (!r) {
-      r = store.games[game.id] = { mode: 'link', side: decoded.to, game: game, counted: false, updated: Date.now() };
-    } else if (r.mode !== 'link') {
-      toast('That link does not match a game on this phone');
-      return false;
-    } else {
-      var mine = G.encodeMoves(r.game.moves), theirs = G.encodeMoves(game.moves);
-      var related = sameSetup(r.game, game) && (theirs.indexOf(mine) === 0 || mine.indexOf(theirs) === 0);
-      if (!related) {
-        toast('That link does not match the game on this phone. Showing your saved game.');
-      } else if (theirs.length > mine.length) {
-        r.game.moves = game.moves;
-        r.updated = Date.now();
-      } else if (theirs.length < mine.length) {
-        toast('That was an old link. Showing the latest move.');
-      }
-      var other = 1 - r.side;
-      if (game.names[other]) r.game.names[other] = game.names[other];
+      // A brand new game: either nobody has moved, or the sender made the opening move.
+      var opening = game.moves.length === 0 || (game.moves.length === 1 && game.first !== side);
+      if (opening) { adopt(game, side, false); return true; }
+      askConfirm({
+        title: 'This game is already under way',
+        text: 'This phone has never seen this game, and the link already has ' + game.moves.length +
+          ' moves in it. If you played them in another browser, open it. If not, ask for a fresh game.',
+        yes: 'Open it', no: 'Ignore it',
+        onYes: function () { adopt(game, side, true); }
+      });
+      return true;
     }
-    if (store.name) r.game.names[r.side] = store.name;
-    else if (r.game.names[r.side]) store.name = r.game.names[r.side];
+    if (r.mode !== 'link') { toast('That link does not match a game on this phone'); return false; }
+
+    var mine = G.encodeMoves(r.game.moves), theirs = G.encodeMoves(game.moves);
+    var related = sameSetup(r.game, game) && (theirs.indexOf(mine) === 0 || mine.indexOf(theirs) === 0);
+    if (!related) {
+      toast('That link does not match the game on this phone. Showing your saved game.');
+    } else if (theirs.length < mine.length) {
+      toast('That was an old link. Showing the latest move.');
+    } else if (theirs.length > mine.length) {
+      var extra = (theirs.length - mine.length) / 3;
+      var rivalToMove = G.replay(r.game).turn === 1 - r.side;
+      if (extra === 1 && rivalToMove) { accept(r, game, false); return true; }
+      askConfirm({
+        title: 'Hold on',
+        text: 'This link has ' + extra + ' moves this phone has not seen, and some of them are yours. ' +
+          'If you played them in another browser, accept. If not, somebody has been moving your pieces.',
+        yes: 'Accept them', no: 'Keep my game',
+        onYes: function () { accept(r, game, true); },
+        onNo: function () { openGame(game.id); }
+      });
+      return true;
+    } else {
+      takeRivalName(r, game);
+      save();
+    }
+    openGame(game.id);
+    return true;
+  }
+
+  function takeRivalName(r, game) {
+    var other = 1 - r.side;
+    if (game.names[other]) r.game.names[other] = game.names[other];
+  }
+
+  // Save a game this phone has not seen before. A game that arrived part-played never counts in the tally.
+  function adopt(game, side, unverified) {
+    var hint = game.names[side];
+    game.names[side] = store.name;
+    var r = store.games[game.id] = { mode: 'link', side: side, game: game, counted: unverified, updated: Date.now() };
     save();
     openGame(game.id);
     if (!store.name) {
+      // The link may suggest a name for this side, but the player confirms it: a link never sets it.
       askName(function () {
         r.game.names[r.side] = store.name;
         save();
         if (!store.seenGuide) ui.modal = { type: 'help', page: 0 };
         render();
-      });
+      }, hint);
     }
-    return true;
+  }
+
+  function accept(r, game, unverified) {
+    r.game.moves = game.moves;
+    r.updated = Date.now();
+    if (unverified) r.counted = true;
+    takeRivalName(r, game);
+    if (store.name) r.game.names[r.side] = store.name;
+    save();
+    openGame(game.id);
   }
 
   function linkFor(r) {
@@ -226,7 +278,10 @@
 
   function sendLink() {
     var text = shareText(rec());
-    function viaWhatsApp() { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener'); }
+    function viaWhatsApp() {
+      try { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener'); }
+      catch (e) { showLink(linkFor(rec())); }
+    }
     if (navigator.share) {
       navigator.share({ text: text }).catch(function (e) {
         if (!e || e.name !== 'AbortError') viaWhatsApp();
@@ -463,7 +518,8 @@
     var viewer = local ? (base.winner !== null ? base.winner : base.turn) : r.side;
     var rival = 1 - viewer;
     var over = base.winner !== null;
-    var myTurn = !over && !ui.pending && !ui.handoff && (local || base.turn === viewer);
+    var drawn = !over && base.n >= G.MAX_MOVES;
+    var myTurn = !over && !drawn && !ui.pending && !ui.handoff && (local || base.turn === viewer);
     var legal = myTurn ? G.legalMoves(base) : [];
     var mustPass = myTurn && legal.length === 0;
 
@@ -490,6 +546,9 @@
     if (over) {
       status = winLine(base, viewer, r);
       if (!local && base.winner === viewer) buttons.push(h('button', { class: 'btn', type: 'button', onclick: sendLink, text: 'Send the bad news' }));
+      buttons.push(h('button', { class: 'btn primary', type: 'button', onclick: local ? newLocalGame : newLinkGame, text: 'Rematch' }));
+    } else if (drawn) {
+      status = base.n + ' moves and nobody won. Call it a draw!';
       buttons.push(h('button', { class: 'btn primary', type: 'button', onclick: local ? newLocalGame : newLinkGame, text: 'Rematch' }));
     } else if (ui.pending) {
       status = shown.winner !== null ? 'That wins the game! Lock it in?' : 'Happy with that move?';
@@ -604,7 +663,8 @@
   function closeModal() { ui.modal = null; render(); }
   function closeGuide() { store.seenGuide = true; save(); closeModal(); }
 
-  function askName(then) { ui.modal = { type: 'name', then: then }; render(); }
+  function askName(then, hint) { ui.modal = { type: 'name', then: then, hint: G.cleanName(hint) }; render(); }
+  function askConfirm(q) { q.type = 'confirm'; ui.modal = q; render(); }
 
   function modalView() {
     var m = ui.modal, body;
@@ -635,7 +695,7 @@
           }))
       ];
     } else if (m.type === 'name') {
-      var input = h('input', { type: 'text', maxlength: '14', placeholder: 'Your name', 'aria-label': 'Your name', autocomplete: 'off' });
+      var input = h('input', { type: 'text', maxlength: '14', placeholder: 'Your name', 'aria-label': 'Your name', autocomplete: 'off', value: m.hint || null });
       var go = function () {
         var n = G.cleanName(input.value);
         if (!n) { input.focus(); return; }
@@ -654,13 +714,18 @@
         h('div', { class: 'btns' },
           h('button', { class: 'btn', type: 'button', onclick: closeModal, text: 'Cancel' }),
           h('button', { class: 'btn primary', type: 'button', onclick: open, text: 'Open' }))];
+    } else if (m.type === 'confirm') {
+      body = [h('h2', { text: m.title }), h('p', { text: m.text }),
+        h('div', { class: 'btns' },
+          h('button', { class: 'btn', type: 'button', text: m.no, onclick: function () { ui.modal = null; if (m.onNo) m.onNo(); else render(); } }),
+          h('button', { class: 'btn primary', type: 'button', text: m.yes, onclick: function () { ui.modal = null; m.onYes(); } }))];
     } else if (m.type === 'link') {
       var out = h('input', { type: 'text', readonly: true, value: m.url, 'aria-label': 'Game link', onfocus: function (e) { e.target.select(); } });
       body = [h('h2', { text: 'Copy this link' }), out,
         h('button', { class: 'btn primary', type: 'button', onclick: closeModal, text: 'Done' })];
     }
     return h('div', { class: 'overlay', onclick: function (e) {
-        if (e.target !== e.currentTarget || m.type === 'name') return;
+        if (e.target !== e.currentTarget || m.type === 'name' || m.type === 'confirm') return;
         if (m.type === 'help') closeGuide(); else closeModal();
       }
     },

@@ -10,7 +10,7 @@ A two-player, turn-based board game for siblings, played on two phones whenever 
 
 There is no server and there are no accounts. The whole game (the starting cards plus every move) is packed into a link. After each move the app hands you a link to send, usually over WhatsApp. Your sibling taps it, sees your move and plays theirs.
 
-Every link is replayed from the first move when it is opened, so an edited link with an illegal move is rejected, and an old link never rolls a game back.
+Every link is replayed from the first move when it is opened, so a link with an illegal move is rejected and an old link never rolls a game back. A link is only trusted to add one move, made by your rival: anything bigger asks before it is accepted. Links are not signed, so this stops casual cheating rather than a determined one.
 
 ## Install on a phone
 
