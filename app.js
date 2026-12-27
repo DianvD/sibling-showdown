@@ -1,13 +1,17 @@
-/* Sibling Showdown - screens and input. Rules live in game.js. */
+/* Sibling Showdown - screens, drawing and input. Rules live in game.js. */
 (function () {
   'use strict';
 
   var G = window.Game;
+  var Art = window.Art;
+  var Guide = window.Guide;
   var KEY = 'sibling-showdown.v1';
   var app = document.getElementById('app');
   var toastEl = document.getElementById('toast');
+  var TILT = getComputedStyle(document.documentElement).getPropertyValue('--tilt').trim() || '32deg';
+  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // ---------- tiny DOM helper (all text goes in via textContent) ----------
+  // ---------- tiny DOM helpers (all text goes in via textContent) ----------
   function h(tag, props) {
     var el = document.createElement(tag);
     if (props) {
@@ -28,16 +32,29 @@
     if (Array.isArray(c)) c.forEach(function (x) { add(el, x); });
     else el.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
   }
+  // ---------- pieces (drawn by art.js) ----------
+  function pieceEl(p, extra) {
+    return h('span', { class: 'piece s' + p.side + (p.boss ? ' boss' : '') + (extra ? ' ' + extra : '') },
+      Art.draw(store.chars, p.side, p.boss, 0));
+  }
 
   // ---------- saved data ----------
   var store = loadStore();
   function loadStore() {
-    var base = { name: '', games: {}, tally: { w: 0, l: 0 } };
+    var base = { name: '', chars: Art.SETS[0].id, seenGuide: false, games: Object.create(null), tally: { w: 0, l: 0 } };
     try {
       var saved = JSON.parse(localStorage.getItem(KEY));
       if (saved && typeof saved === 'object') {
         base.name = G.cleanName(saved.name);
-        if (saved.games && typeof saved.games === 'object') base.games = saved.games;
+        base.seenGuide = saved.seenGuide === true;
+        if (Art.SETS.some(function (x) { return x.id === saved.chars; })) base.chars = saved.chars;
+        if (saved.games && typeof saved.games === 'object') {
+          Object.keys(saved.games).forEach(function (id) {
+            var r = saved.games[id];
+            // keep only games that still replay cleanly
+            try { G.replay(r.game); base.games[id] = r; } catch (e) { /* drop a damaged entry */ }
+          });
+        }
         if (saved.tally) base.tally = { w: saved.tally.w | 0, l: saved.tally.l | 0 };
       }
     } catch (e) { /* start fresh */ }
@@ -49,6 +66,8 @@
 
   // ---------- screen state ----------
   var ui = { screen: 'home', id: null, selCard: null, selFrom: null, ask: null, pending: null, handoff: false, modal: null };
+  var seen = { id: null, n: -1 };   // last position drawn, so a new move is animated once
+  var afterRender = null;
 
   function resetSelection() { ui.selCard = null; ui.selFrom = null; ui.ask = null; }
 
@@ -61,14 +80,21 @@
   }
 
   function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+  function buzz(pattern) {
+    // phones only allow vibration after the person has touched the page
+    var touched = !navigator.userActivation || navigator.userActivation.hasBeenActive;
+    try { if (touched && navigator.vibrate) navigator.vibrate(pattern); } catch (e) { /* not supported */ }
+  }
 
   // ---------- games ----------
   function rec() { return store.games[ui.id]; }
 
   function openGame(id) {
     ui.screen = 'play'; ui.id = id; ui.pending = null; ui.handoff = false; ui.modal = null;
+    seen = { id: null, n: -1 };
     resetSelection();
     countResult(store.games[id]);
+    if (!store.seenGuide) ui.modal = { type: 'help', page: 0 };
     render();
   }
 
@@ -153,7 +179,14 @@
     else if (r.game.names[r.side]) store.name = r.game.names[r.side];
     save();
     openGame(game.id);
-    if (!store.name) askName(function () { r.game.names[r.side] = store.name; save(); render(); });
+    if (!store.name) {
+      askName(function () {
+        r.game.names[r.side] = store.name;
+        save();
+        if (!store.seenGuide) ui.modal = { type: 'help', page: 0 };
+        render();
+      });
+    }
     return true;
   }
 
@@ -175,9 +208,9 @@
       line = me + ' challenges you to Sibling Showdown. Tap to get wrecked 👇';
     } else if (st.last && st.last.captured) {
       line = pick([
-        me + ' just flattened one of your socks. 🧦💀 Your move.',
-        'One less sock for you. Your move. 😘',
-        me + ' is taking your stuff again. Your move. 🧦'
+        me + ' just flattened one of your sidekicks. 💀 Your move.',
+        'One less sidekick for you. Your move. 😘',
+        me + ' is taking your stuff again. Your move. 😈'
       ]);
     } else {
       line = pick([
@@ -193,7 +226,7 @@
 
   function sendLink() {
     var text = shareText(rec());
-    function viaWhatsApp() { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank'); }
+    function viaWhatsApp() { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener'); }
     if (navigator.share) {
       navigator.share({ text: text }).catch(function (e) {
         if (!e || e.name !== 'AbortError') viaWhatsApp();
@@ -252,6 +285,7 @@
     ui.ask = null;
     if (piece && piece.side === st.turn) {
       ui.selFrom = ui.selFrom === i ? null : i;
+      buzz(8);
       render();
       return;
     }
@@ -265,6 +299,70 @@
       toast('Both cards can do that. Tap the card you want to use.');
       render();
     }
+  }
+
+  // ---------- motion ----------
+  function domIndex(i, viewer) {
+    var x = i % 5, y = Math.floor(i / 5);
+    return viewer === 0 ? (4 - y) * 5 + x : y * 5 + (4 - x);
+  }
+
+  // Slide the piece that just moved from its old square with a hop, and pop the captured one.
+  function animateMove(view, shown, viewer) {
+    var last = shown.last;
+    if (calm || !last || last.from < 0) return;
+    var cells = view.querySelectorAll('.cell');
+    var fromCell = cells[domIndex(last.from, viewer)], toCell = cells[domIndex(last.to, viewer)];
+    var piece = toCell && toCell.querySelector('.piece');
+    if (!piece || !piece.animate) return;
+    var dx = fromCell.offsetLeft - toCell.offsetLeft, dy = fromCell.offsetTop - toCell.offsetTop;
+    var up = ' rotateX(-' + TILT + ')';
+    var hop = Math.max(18, toCell.offsetWidth * 0.5);
+    var timing = { duration: 480, easing: 'cubic-bezier(.3,.1,.3,1)' };
+    piece.animate([
+      { transform: 'translate3d(' + dx + 'px,' + dy + 'px,0)' + up },
+      { transform: 'translate3d(' + dx / 2 + 'px,' + dy / 2 + 'px,' + hop + 'px)' + up, offset: 0.5 },
+      { transform: 'translate3d(0,0,0)' + up }
+    ], timing);
+    var shadow = toCell.querySelector('.shadow');
+    if (shadow) {
+      shadow.animate([
+        { transform: 'translate(' + dx + 'px,' + dy + 'px) scale(1)' },
+        { transform: 'translate(' + dx / 2 + 'px,' + dy / 2 + 'px) scale(.6)', offset: 0.5 },
+        { transform: 'translate(0,0) scale(1)' }
+      ], timing);
+    }
+    if (last.captured) {
+      var ghost = pieceEl(last.captured, 'ghost');
+      toCell.appendChild(ghost);
+      var gone = ghost.animate([
+        { transform: 'translate3d(0,0,0)' + up, opacity: 1 },
+        { transform: 'translate3d(0,0,0)' + up, opacity: 1, offset: 0.5 },
+        { transform: 'translate3d(0,0,' + hop * 1.6 + 'px)' + up + ' rotateZ(50deg) scale(.3)', opacity: 0 }
+      ], { duration: 820, easing: 'ease-out' });
+      gone.onfinish = gone.oncancel = function () { ghost.remove(); };
+      buzz([18, 40, 30]);
+    } else {
+      buzz(12);
+    }
+  }
+
+  function confetti() {
+    if (calm) return;
+    var box = h('div', { class: 'confetti', 'aria-hidden': 'true' });
+    var colors = ['#e8503a', '#3a7be8', '#ffd23f', '#fffdf6', '#3b2a1a'];
+    for (var i = 0; i < 46; i++) {
+      var bit = h('i');
+      bit.style.left = Math.random() * 100 + '%';
+      bit.style.background = pick(colors);
+      bit.style.animationDelay = Math.random() * 0.5 + 's';
+      bit.style.animationDuration = 1.7 + Math.random() * 1.5 + 's';
+      bit.style.setProperty('--spin', Math.round(Math.random() * 900 - 450) + 'deg');
+      bit.style.setProperty('--drift', Math.round(Math.random() * 140 - 70) + 'px');
+      box.appendChild(bit);
+    }
+    document.body.appendChild(box);
+    setTimeout(function () { box.remove(); }, 3800);
   }
 
   // ---------- views ----------
@@ -283,7 +381,7 @@
       }
     }
     var cls2 = 'card s' + owner + (o.spare ? ' spare' : '') + (o.selected ? ' sel' : '') +
-      (o.ask ? ' ask' : '') + (o.onclick ? ' tap' : '');
+      (o.ask ? ' ask' : '') + (o.onclick ? ' tap' : '') + (o.arrive ? ' arrive' : '');
     return h(o.onclick ? 'button' : 'div', {
       class: cls2, onclick: o.onclick, type: o.onclick ? 'button' : null,
       'aria-label': def.name + (o.spare ? ' (comes to this side next)' : ''), 'aria-pressed': o.onclick ? String(!!o.selected) : null
@@ -293,16 +391,18 @@
       grid);
   }
 
-  function handRow(side, shown, viewer, canTap, askCards) {
+  function handRow(side, shown, viewer, canTap, askCards, fresh) {
     var row = h('div', { class: 'hand' + (side === viewer ? ' mine' : ' theirs') });
+    var last = shown.last;
     shown.hands[side].forEach(function (card) {
       row.appendChild(cardEl(card, side, viewer, {
         selected: canTap && ui.selCard === card,
         ask: canTap && askCards.indexOf(card) >= 0,
+        arrive: fresh && last && last.side === side && last.took === card,
         onclick: canTap ? function () { onCard(card); } : null
       }));
     });
-    if (shown.turn === side) row.appendChild(cardEl(shown.spare, side, viewer, { spare: true }));
+    if (shown.turn === side) row.appendChild(cardEl(shown.spare, side, viewer, { spare: true, arrive: fresh && !!last }));
     else row.appendChild(h('div', { class: 'card empty' }));
     return row;
   }
@@ -316,21 +416,22 @@
         var i = y * 5 + x;
         var p = shown.board[i];
         var cls = 'cell' + ((row + col) % 2 ? ' alt' : '');
-        if (i === G.HOME[0]) cls += ' home h0';
-        if (i === G.HOME[1]) cls += ' home h1';
+        if (i === G.HOME[0]) cls += ' home s0';
+        if (i === G.HOME[1]) cls += ' home s1';
         if (shown.last && shown.last.from === i) cls += ' lastfrom';
         if (shown.last && shown.last.to === i) cls += ' lastto';
         if (canTap && ui.selFrom === i) cls += ' sel';
+        if (canTap && p && p.side === shown.turn) cls += ' mine';
         var isTarget = targets.indexOf(i) >= 0;
         if (isTarget) cls += p ? ' target hit' : ' target';
         var label = 'Row ' + (row + 1) + ', column ' + (col + 1) +
-          (p ? ', ' + (p.side === viewer ? 'your ' : 'rival ') + (p.boss ? 'boss' : 'sock') : '') +
+          (p ? ', ' + (p.side === viewer ? 'your ' : 'rival ') + (p.boss ? 'boss' : 'sidekick') : '') +
           (isTarget ? ', can move here' : '');
         var cell = h('button', {
           class: cls, type: 'button', 'aria-label': label, disabled: !canTap,
           onclick: (function (idx) { return function () { onCell(idx); }; })(i)
         });
-        if (p) cell.appendChild(h('span', { class: 'piece s' + p.side + (p.boss ? ' boss' : ''), text: p.boss ? '👑' : '🧦' }));
+        if (p) { cell.appendChild(h('span', { class: 'shadow' })); cell.appendChild(pieceEl(p)); }
         board.appendChild(cell);
       }
     }
@@ -365,6 +466,13 @@
     var myTurn = !over && !ui.pending && !ui.handoff && (local || base.turn === viewer);
     var legal = myTurn ? G.legalMoves(base) : [];
     var mustPass = myTurn && legal.length === 0;
+
+    // Is this a position we have not drawn yet? If so, animate the move that led to it.
+    var fresh = false;
+    if (!ui.handoff) {
+      fresh = shown.n > 0 && (seen.id !== r.game.id || shown.n > seen.n);
+      seen = { id: r.game.id, n: shown.n };
+    }
 
     var targets = [];
     if (myTurn && ui.selFrom !== null) {
@@ -407,12 +515,12 @@
         h('div', { class: 'who' },
           h('span', { class: 'chip s' + viewer, text: myName }), ' vs ',
           h('span', { class: 'chip s' + rival, text: rivalName })),
-        h('button', { class: 'icon', type: 'button', 'aria-label': 'How to play', onclick: function () { ui.modal = { type: 'help' }; render(); }, text: '?' })),
-      handRow(rival, shown, viewer, false, []),
-      h('div', { class: 'boardwrap' }, boardEl(shown, viewer, myTurn && !mustPass, targets)),
-      handRow(viewer, shown, viewer, myTurn, askCards),
+        h('button', { class: 'icon', type: 'button', 'aria-label': 'How to play', onclick: function () { ui.modal = { type: 'help', page: 0 }; render(); }, text: '?' })),
+      handRow(rival, shown, viewer, false, [], fresh),
+      h('div', { class: 'boardwrap' }, h('div', { class: 'stage' }, boardEl(shown, viewer, myTurn && !mustPass, targets))),
+      handRow(viewer, shown, viewer, myTurn, askCards, fresh),
       h('footer', { class: 'actions' },
-        h('p', { class: 'status', role: 'status', text: status }),
+        h('p', { class: 'status' + (over ? ' big' : ''), role: 'status', text: status }),
         buttons.length ? h('div', { class: 'btns' }, buttons) : null));
 
     if (ui.handoff) {
@@ -421,7 +529,17 @@
         h('div', { class: 'sheet' },
           h('h2', { text: 'Pass the phone to ' + nextName }),
           h('p', { text: 'No peeking at the screen on the way.' }),
-          h('button', { class: 'btn primary', type: 'button', text: "I'm " + nextName + ', go', onclick: function () { ui.handoff = false; render(); } }))));
+          h('button', {
+            class: 'btn primary', type: 'button', text: "I'm " + nextName + ', go',
+            onclick: function () { ui.handoff = false; seen = { id: null, n: -1 }; render(); }
+          }))));
+    }
+
+    if (fresh) {
+      afterRender = function () {
+        animateMove(view, shown, viewer);
+        if (shown.winner !== null && !ui.pending && (local || shown.winner === viewer)) confetti();
+      };
     }
     return view;
   }
@@ -442,25 +560,36 @@
     var ids = Object.keys(store.games).sort(function (a, b) { return (store.games[b].updated || 0) - (store.games[a].updated || 0); });
     var list = [];
     ids.forEach(function (id) {
-      var r = store.games[id], s = gameSummary(r);
-      if (!s) return;
+      var r = store.games[id], sum = gameSummary(r);
+      if (!sum) return;
       list.push(h('li', null,
         h('button', { class: 'game', type: 'button', onclick: function () { openGame(id); } },
-          h('span', { class: 'gname', text: r.mode === 'link' ? 'vs ' + s.rival : s.rival }),
-          h('span', { class: 'gstate' + (s.hot ? ' hot' : ''), text: s.state })),
+          h('span', { class: 'gname', text: r.mode === 'link' ? 'vs ' + sum.rival : sum.rival }),
+          h('span', { class: 'gstate' + (sum.hot ? ' hot' : ''), text: sum.state })),
         h('button', { class: 'icon small', type: 'button', 'aria-label': 'Delete game', onclick: function () { deleteGame(id); }, text: '✕' })));
     });
 
     return h('section', { class: 'home' },
       h('div', { class: 'hero' },
-        h('div', { class: 'logo', 'aria-hidden': 'true' }, h('span', { class: 'piece s0 boss', text: '👑' }), h('span', { class: 'bolt', text: '⚡' }), h('span', { class: 'piece s1 boss', text: '👑' })),
+        h('div', { class: 'logo', 'aria-hidden': 'true' },
+          h('span', { class: 'mascot a' }, Art.draw(store.chars, 0, true, 1)),
+          h('span', { class: 'bolt', text: '⚡' }),
+          h('span', { class: 'mascot b' }, Art.draw(store.chars, 1, true, -1))),
         h('h1', { text: 'Sibling Showdown' }),
         h('p', { class: 'tag', text: 'Settle it like siblings. One move at a time.' })),
       h('label', { class: 'field' }, h('span', { text: 'Your name' }),
         h('input', {
-          id: 'name', type: 'text', maxlength: '14', autocomplete: 'given-name', placeholder: 'e.g. Dee', value: store.name,
+          id: 'name', type: 'text', maxlength: '14', autocomplete: 'off', placeholder: 'e.g. Sam', value: store.name,
           oninput: function (e) { store.name = G.cleanName(e.target.value); save(); }
         })),
+      h('fieldset', { class: 'chars' },
+        h('legend', { text: 'Characters on this phone' }),
+        h('div', { class: 'picks' }, Art.SETS.map(function (set, i) {
+          return h('button', {
+            class: 'pick', type: 'button', 'aria-pressed': String(store.chars === set.id),
+            onclick: function () { store.chars = set.id; save(); render(); }
+          }, Art.draw(set.id, i % 2, true, 0), h('span', { text: set.name }));
+        }))),
       h('button', { class: 'btn primary big', type: 'button', onclick: newLinkGame, text: 'Challenge your sibling' }),
       h('button', { class: 'btn big', type: 'button', onclick: newLocalGame, text: 'Pass & play on this phone' }),
       list.length ? h('div', { class: 'games' },
@@ -468,30 +597,45 @@
         h('ul', null, list)) : null,
       h('p', { class: 'tally' }, 'Wins ', h('b', { text: String(store.tally.w) }), ' · Losses ', h('b', { text: String(store.tally.l) })),
       h('div', { class: 'links' },
-        h('button', { class: 'link', type: 'button', onclick: function () { ui.modal = { type: 'help' }; render(); }, text: 'How to play' }),
+        h('button', { class: 'link', type: 'button', onclick: function () { ui.modal = { type: 'help', page: 0 }; render(); }, text: 'How to play' }),
         h('button', { class: 'link', type: 'button', onclick: function () { ui.modal = { type: 'paste' }; render(); }, text: 'Open a move link' })));
   }
 
   function closeModal() { ui.modal = null; render(); }
+  function closeGuide() { store.seenGuide = true; save(); closeModal(); }
 
   function askName(then) { ui.modal = { type: 'name', then: then }; render(); }
 
   function modalView() {
     var m = ui.modal, body;
     if (m.type === 'help') {
+      var pages = Guide.pages(store.chars);
+      var i = Math.max(0, Math.min(pages.length - 1, m.page | 0));
+      var pg = pages[i], isLast = i === pages.length - 1;
+      if (pg.scene) pg.scene.setAttribute('aria-hidden', 'true');
       body = [
-        h('h2', { text: 'How to play' }),
-        h('ul', { class: 'rules' },
-          h('li', { text: 'You each have a boss 👑 and four socks 🧦.' }),
-          h('li', { text: 'On your turn, use one of your two cards. The coloured squares on a card show where a piece can jump to from the white square.' }),
-          h('li', { text: 'Land on a rival piece to capture it. You cannot land on your own.' }),
-          h('li', { text: 'The card you used goes to the middle, and you pick up the one marked NEXT. Your rival gets your used card after their move.' }),
-          h('li', { text: "Win by capturing the rival boss, or by walking your boss into your rival's room (the square their boss started on)." }),
-          h('li', { text: 'Playing by link: after each move, send the link. Your sibling taps it to see your move and play theirs.' })),
-        h('button', { class: 'btn primary', type: 'button', onclick: closeModal, text: 'Got it' })
+        h('div', { class: 'ghead' },
+          pg.step ? h('span', { class: 'gnum', text: String(pg.step) }) : null,
+          h('h2', { text: pg.title })),
+        pg.scene,
+        pg.text ? h('p', { class: 'gtext', text: pg.text }) : null,
+        pg.list ? h('ul', { class: 'glist' }, pg.list.map(function (it) {
+          return h('li', null, h('b', { text: it[0] }), h('span', { text: it[1] }));
+        })) : null,
+        h('div', { class: 'gdots', role: 'img', 'aria-label': 'Page ' + (i + 1) + ' of ' + pages.length },
+          pages.map(function (_, n) { return h('i', { class: n === i ? 'on' : null }); })),
+        h('div', { class: 'btns' },
+          h('button', {
+            class: 'btn', type: 'button', text: i === 0 ? 'Skip' : 'Back',
+            onclick: function () { if (i === 0) closeGuide(); else { m.page = i - 1; render(); } }
+          }),
+          h('button', {
+            class: 'btn primary', type: 'button', text: isLast ? "Let's play" : 'Next',
+            onclick: function () { if (isLast) closeGuide(); else { m.page = i + 1; render(); } }
+          }))
       ];
     } else if (m.type === 'name') {
-      var input = h('input', { type: 'text', maxlength: '14', placeholder: 'Your name', 'aria-label': 'Your name', autocomplete: 'given-name' });
+      var input = h('input', { type: 'text', maxlength: '14', placeholder: 'Your name', 'aria-label': 'Your name', autocomplete: 'off' });
       var go = function () {
         var n = G.cleanName(input.value);
         if (!n) { input.focus(); return; }
@@ -503,7 +647,7 @@
         h('button', { class: 'btn primary', type: 'button', onclick: go, text: 'Continue' })];
       setTimeout(function () { input.focus(); }, 50);
     } else if (m.type === 'paste') {
-      var box = h('input', { type: 'text', placeholder: 'Paste the link here', 'aria-label': 'Move link', inputmode: 'url' });
+      var box = h('input', { type: 'text', placeholder: 'Paste the link here', 'aria-label': 'Move link', inputmode: 'url', autocomplete: 'off' });
       var open = function () { if (importLink(box.value)) return; box.focus(); };
       body = [h('h2', { text: 'Open a move link' }),
         h('p', { text: 'If tapping the link opened a different browser, copy it and paste it here instead.' }), box,
@@ -515,16 +659,22 @@
       body = [h('h2', { text: 'Copy this link' }), out,
         h('button', { class: 'btn primary', type: 'button', onclick: closeModal, text: 'Done' })];
     }
-    return h('div', { class: 'overlay', onclick: function (e) { if (e.target === e.currentTarget && m.type !== 'name') closeModal(); } },
-      h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' }, body));
+    return h('div', { class: 'overlay', onclick: function (e) {
+        if (e.target !== e.currentTarget || m.type === 'name') return;
+        if (m.type === 'help') closeGuide(); else closeModal();
+      }
+    },
+      h('div', { class: 'sheet' + (m.type === 'help' ? ' guide' : ''), role: 'dialog', 'aria-modal': 'true' }, body));
   }
 
   function render() {
     var view;
+    afterRender = null;
     if (ui.screen === 'play' && rec()) view = playView();
     else { ui.screen = 'home'; view = homeView(); }
     app.replaceChildren(view);
     if (ui.modal) app.appendChild(modalView());
+    if (afterRender) { var run = afterRender; afterRender = null; run(); }
   }
 
   // ---------- start-up ----------

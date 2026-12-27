@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#17172b">
+  <!-- Only this site's own files may load or run: no outside scripts, styles, frames or form posts. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f3e5c9">
   <meta name="description" content="A two-player, turn-based board game for siblings. Play a move, send the link.">
   <title>Sibling Showdown</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -16,6 +19,8 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript>Sibling Showdown needs JavaScript switched on.</noscript>
   <script src="game.js"></script>
+  <script src="art.js"></script>
+  <script src="guide.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 /* Offline support: always try the network first so updates show up, fall back to the saved copy. */
-const CACHE = 'sibling-showdown-v1';
-const ASSETS = ['./', 'index.html', 'style.css', 'game.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'sibling-showdown-v3';
+const ASSETS = ['./', 'index.html', 'style.css', 'game.js', 'art.js', 'guide.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));

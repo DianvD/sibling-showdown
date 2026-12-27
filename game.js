@@ -131,7 +131,7 @@
       turn: 1 - st.turn,
       winner: winner,
       winType: winType,
-      last: { card: m.card, from: m.from, to: m.to, side: st.turn, captured: captured },
+      last: { card: m.card, took: st.spare, from: m.from, to: m.to, side: st.turn, captured: captured },
       n: st.n + 1
     };
   }

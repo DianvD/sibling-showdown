@@ -2,7 +2,7 @@
 
 A two-player, turn-based board game for siblings, played on two phones whenever you each have a minute.
 
-- 5x5 board. Each side has a boss and four socks.
+- 5x5 board. Each side has a boss and four sidekicks.
 - Five move cards are in play. You hold two; the one you use passes to your rival.
 - Win by capturing the rival boss, or by walking your boss into your rival's room.
 
@@ -26,5 +26,7 @@ node --test test/game.test.js
 ```
 
 - `game.js` holds the rules and the link format, with no DOM code.
+- `art.js` draws the characters as SVG, so there are no image files for pieces.
+- `guide.js` builds the animated how-to-play guide.
 - `app.js` holds the screens and input.
 - `sw.js` keeps the app working offline.
